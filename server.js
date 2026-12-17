@@ -1,6 +1,6 @@
-const express=require('express'),helmet=require('helmet'),rateLimit=require('express-rate-limit'),cookieParser=require('cookie-parser'),bcrypt=require('bcryptjs'),jwt=require('jsonwebtoken'),{Pool}=require('pg'),path=require('path');
-const E=process.env,PORT=E.PORT||3000,PROD=E.NODE_ENV==='production',SECRET=E.JWT_SECRET||'dev-secret-change-me';
-if(PROD&&!E.JWT_SECRET)console.warn('JWT_SECRET manquant');
+const express=require('express'),helmet=require('helmet'),rateLimit=require('express-rate-limit'),cookieParser=require('cookie-parser'),bcrypt=require('bcryptjs'),jwt=require('jsonwebtoken'),{Pool}=require('pg'),path=require('path'),fs=require('fs'),crypto=require('crypto');
+const E=process.env,PORT=E.PORT||3000,PROD=E.NODE_ENV==='production',SECRET=E.JWT_SECRET||crypto.randomBytes(32).toString('hex');
+if(!E.JWT_SECRET)console.warn('JWT_SECRET manquant');
 /* ---------- Base de données (Postgres, ou mémoire en local) ---------- */
 const pool=E.DATABASE_URL?new Pool({connectionString:E.DATABASE_URL,ssl:/localhost|127\.0\.0\.1/.test(E.DATABASE_URL)?false:{rejectUnauthorized:false}}):null;
 const M={u:[],p:{}};
@@ -42,7 +42,7 @@ app.post('/api/verify',al,async(q,r)=>{try{const u=await db.by('username',String
 app.post('/api/login',al,async(q,r)=>{try{const id=String(q.body.id||''),u=await db.by('username',id)||await db.by('email',id);if(!u||!await bcrypt.compare(String(q.body.pw||''),u.pw))return r.json({error:'Identifiants incorrects'});
  if(!u.verified){const c=await sendCode(u,'Ton code de vérification — Mon Français');return r.json({needVerify:true,username:u.username,...c})}
  sign(r,u);r.json({user:pub(u),progress:await db.getP(u.username)||null})}catch(e){r.status(500).json({error:'Erreur serveur'})}});
-app.post('/api/forgot',al,async(q,r)=>{try{const u=await db.by('email',String(q.body.email||''));if(!u)return r.json({error:'Email inconnu'});r.json(await sendCode(u,'Réinitialiser ton mot de passe — Mon Français'))}catch(e){r.status(500).json({error:'Erreur serveur'})}});
+app.post('/api/forgot',al,async(q,r)=>{try{const u=await db.by('email',String(q.body.email||''));if(!u)return r.json({error:'Email inconnu'});const c=code6();await db.upd(u.username,{code:c,code_exp:Date.now()+15*60e3});if(!await mail(u.email,c,'Réinitialiser ton mot de passe — Mon Français'))return r.json({error:'Envoi d’email indisponible pour le moment.'});r.json({})}catch(e){r.status(500).json({error:'Erreur serveur'})}});
 app.post('/api/reset',al,async(q,r)=>{try{const u=await db.by('email',String(q.body.email||''));if(!u||u.code!==String(q.body.code||'').trim()||Number(u.code_exp)<Date.now())return r.json({error:'Code incorrect ou expiré'});
  if(String(q.body.pw||'').length<8)return r.json({error:'Mot de passe : min 8 caractères'});await db.upd(u.username,{pw:await bcrypt.hash(q.body.pw,10),code:null,verified:true});r.json({ok:true})}catch(e){r.status(500).json({error:'Erreur serveur'})}});
 app.get('/api/me',async(q,r)=>{try{const t=jwt.verify(q.cookies.mf,SECRET),u=await db.by('username',t.u);if(!u||!u.verified)throw 0;r.json({user:pub(u),progress:await db.getP(u.username)||null})}catch(e){r.json({user:null})}});
@@ -64,6 +64,10 @@ const strip=h=>String(h).replace(/<[^>]+>/g,'').replace(/&[a-z#0-9]+;/gi,' ').re
 app.get('/api/dict/:w',lim(60,5),async(q,r)=>{try{const w=String(q.params.w).slice(0,60),x=await fetch('https://fr.wiktionary.org/api/rest_v1/page/definition/'+encodeURIComponent(w),{headers:{'user-agent':'MonFrancais/1.0'}});if(!x.ok)return r.json({defs:[]});const j=await x.json(),defs=[];
  (j.fr||[]).forEach(e=>(e.definitions||[]).slice(0,3).forEach(d=>{const t=strip(d.definition);if(t)defs.push({pos:e.partOfSpeech||'',def:t})}));r.json({defs:defs.slice(0,6)})}catch(e){r.json({defs:[]})}});
 /* ---------- Site ---------- */
-app.use(express.static(path.join(__dirname,'public'),{maxAge:'1h'}));
-app.get('*',(q,r)=>r.sendFile(path.join(__dirname,'public','index.html')));
+// Fichiers du site : dossier public/, ou à défaut la racine (liste fermée, pour ne jamais exposer le code serveur)
+const PUB=path.join(__dirname,'public'),DIR=fs.existsSync(path.join(PUB,'index.html'))?PUB:__dirname;
+if(DIR===PUB)app.use(express.static(PUB,{maxAge:'1h'}));
+else['sw.js','manifest.webmanifest','icon.svg','icon-192.png','icon-512.png'].forEach(f=>app.get('/'+f,(q,r)=>r.sendFile(path.join(DIR,f))));
+if(!fs.existsSync(path.join(DIR,'index.html')))console.error('index.html introuvable : ajoute-le au dépôt GitHub.');
+app.get('*',(q,r)=>r.sendFile(path.join(DIR,'index.html')));
 init().then(()=>app.listen(PORT,()=>console.log('Mon Français sur le port '+PORT))).catch(e=>{console.error(e);process.exit(1)});
